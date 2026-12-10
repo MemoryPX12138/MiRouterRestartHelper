@@ -538,3 +538,11 @@ python3 mi_router_restart.py --probe
 思路来自 [wzpan/MiMeshHelper](https://github.com/wzpan/MiMeshHelper)（MIT）与
 [sbilly/pyMiWiFi](https://github.com/sbilly/pyMiWiFi)。
 本项目是针对新固件的重写：修掉了老项目只支持 SHA1、以及「多节点重启实际只重启主路由」两个问题。
+
+---
+
+<div align="right">
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
+
+</div>
