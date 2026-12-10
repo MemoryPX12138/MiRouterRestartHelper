@@ -664,7 +664,7 @@ def adopt_by_name_hint(node: dict, claimed: set[str], scanned: dict[str, dict]) 
     最后一层兜底：按**名称里的型号线索**认领。
 
     场景：配置里既没 MAC 也没型号，设备又换了 IP —— 这是全新的配置第一次遇到漂移。
-    从节点名里抽 >=3 位的字母数字词（例如「AX6S」→ AX6S），
+    从节点名里抽 >=3 位的字母数字词（例如「二楼 AX6S」→ AX6S），
     去匹配扫描到的设备名/硬件代号。只有唯一匹配时才认领，宁可认不出也不认错。
     """
     raw = {t.upper() for t in re.findall(r"[A-Za-z]{2,}[0-9]*[A-Za-z0-9]*", str(node.get("name") or ""))
