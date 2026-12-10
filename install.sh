@@ -122,7 +122,11 @@ else
 fi
 
 echo
-ok "安装完成"
+ok "源码方式安装完成"
+echo
+echo "  提示：推荐优先使用 Docker 部署 —— 不用在宿主机装 Python、不用配 systemd，"
+echo "        升级只需换镜像。详见 README 的「快速开始 · 方式一」。"
+echo
 echo "  启动面板：python3 panel.py"
 echo "  面板地址：http://127.0.0.1:$(python3 -c "
 import sys; sys.path.insert(0,'.')

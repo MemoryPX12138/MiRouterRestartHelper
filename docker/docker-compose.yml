@@ -18,7 +18,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: mi-router-restart-helper:1.1.0
+    image: mi-router-restart-helper:1.1.1
     container_name: mi-router-restart-helper
     restart: unless-stopped
 

@@ -10,10 +10,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20systemd-lightgrey.svg)](#快速开始)
-[![](https://img.shields.io/badge/version-1.1.0-4D6BFE?style=flat-square)](CHANGELOG.md)
+[![](https://img.shields.io/badge/version-1.1.1-4D6BFE?style=flat-square)](CHANGELOG.md)
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
 
-[功能](#功能特性) · [截图](#界面截图) · [快速开始](#快速开始) · [构建与打包](#构建与打包) · [原理](#工作原理) · [FAQ](#常见问题)
+[功能](#功能特性) · [截图](#界面截图) · [快速开始](#快速开始) · [Docker 部署](#docker-部署详解) · [构建与打包](#构建与打包) · [原理](#工作原理) · [FAQ](#常见问题)
 
 </div>
 
@@ -34,6 +34,9 @@
 
 技术路线是**调用路由器自带的 Web 管理接口**（LuCI），不刷机、不开 SSH、不改任何配置，
 所以既不会变砖，也不影响保修。
+
+> **部署推荐用 Docker** —— 一条 `docker compose up -d` 就完事，容器自带调度器，
+> 不需要在宿主机装 Python、不需要配 systemd。详见 [快速开始](#快速开始)。
 
 > 如果你只有一台路由器，官方 App 就够了，不需要这个项目。
 > 这个项目是为「mesh 子路由没人管」这个具体痛点写的。
@@ -82,7 +85,7 @@
 | 🖥 **图形设置面板** | 纯 HTML/CSS/JS，无 npm、无构建步骤，clone 下来直接跑 |
 | 🔔 **通知可插拔** | 飞牛 NAS 系统通知（本地 socket，断网可用）/ 通用 Webhook / 关闭 |
 | 📋 **可审计** | 两个依赖（`requests` + `PyYAML`），约 1900 行 Python + 860 行前端，无框架 |
-| 🐳 **Docker 部署** | 一条 `docker compose up -d` 搞定，内置调度器，容器里不需要 systemd |
+| 🐳 **Docker 部署（推荐）** | 一条 `docker compose up -d` 搞定，内置调度器，容器里不需要 systemd |
 | 🪶 **零侵入** | 不刷机、不改路由器配置，卸载零残留 |
 
 ## 支持的设备
@@ -104,13 +107,71 @@
 
 ## 快速开始
 
-### 环境要求
+> ### 🐳 推荐用 Docker 部署
+>
+> 一条命令搞定，不用在宿主机装 Python、不用配 systemd、升级就是换镜像。
+> 容器里自带调度器，不依赖任何系统服务。
 
-- Linux + systemd（NAS、树莓派、软路由、小主机都行）
+### 方式一：Docker（推荐）
+
+#### 环境要求
+
+- 任何能跑 Docker 的 Linux（NAS / 软路由 / 小主机 / 树莓派都行）
+- 能访问路由器的局域网
+
+#### 部署
+
+```bash
+git clone https://github.com/MemoryPX12138/MiRouterRestartHelper.git
+cd MiRouterRestartHelper
+
+cp config.example.yml config.yml
+printf '%s' '你的路由器管理密码' > .router-password
+chmod 600 .router-password
+
+# 先改 config.yml 填上你的设备（也可以起来之后在面板里点「扫描网段」自动发现）
+cd docker
+PUID=$(id -u) PGID=$(id -g) docker compose up -d
+
+docker compose logs -f      # 看启动日志，里面有一次性的设置码
+```
+
+浏览器打开 `http://<这台机器的IP>:17865`，用设置码创建管理员账号。
+
+> ⚠️ 三个必须知道的点（必须用 host 网络、定时靠内置调度器、不能和宿主机 systemd 定时器同时开）
+> 见 [Docker 部署详解](#docker-部署详解)。
+
+#### 日常操作
+
+```bash
+cd docker
+docker compose logs -f        # 跟进日志
+docker compose restart        # 重启面板
+docker compose down           # 停止
+```
+
+#### 升级到新版本
+
+```bash
+cd docker
+docker compose down
+docker compose up -d --build  # 会按 Dockerfile 重新构建
+```
+
+> 升级前建议先看一眼 [CHANGELOG.md](CHANGELOG.md)，里面写了每个版本的变更和兼容性说明。
+> 如果新版要求改配置，那里会明确写出来。
+
+
+
+### 方式二：直接跑源码（没有 Docker 的环境）
+
+#### 环境要求
+
+- Linux（面板的 systemd 定时器需要 systemd；纯跑命令不要求）
 - Python 3.9+
 - 能访问路由器的局域网
 
-### 安装
+#### 安装
 
 ```bash
 git clone https://github.com/MemoryPX12138/MiRouterRestartHelper.git
@@ -123,7 +184,15 @@ printf '%s' '你的路由器管理密码' > .router-password
 chmod 600 .router-password
 ```
 
-### 打开面板
+也可以用一键脚本（会检查 Python 版本、装依赖、初始化配置）：
+
+```bash
+bash install.sh                  # 不装定时器
+bash install.sh --timer          # 额外安装 systemd 定时器
+bash install.sh --panel-service  # 额外把面板装成开机自启服务
+```
+
+#### 打开面板
 
 ```bash
 python3 panel.py
@@ -139,15 +208,24 @@ panel:
   port: 17865
 ```
 
+#### 装定时器（systemd）
+
+```bash
+python3 mi_router_restart.py --install-timer
+```
+
+装之前请先在面板里跑通「预检 → 试登录 → 单台重启」，确认无误再装。
+细节见 [定时器](#定时器)。
+
 ### 建议的上手顺序
 
-面板里从上往下点一遍，每步都可以停：
+不管用哪种部署方式，面板里都从上往下点一遍，每步都可以停：
 
 1. **🔍 扫描网段** —— 确认设备都找全了，点「⇅ 按拓扑排序」排好顺序，保存
 2. **① 预检设备** —— 只读，确认型号和登录算法都对
 3. **② 试登录** —— 验证密码正确，不发重启指令
 4. **单台重启** —— 用设备行里的「重启」按钮，先拿最不重要的那台试水
-5. **⏱ 安装定时器** —— 确认无误后再装，每天定时执行
+5. **⏱ 安装定时器** —— 确认无误后再装（Docker 部署自带内置调度，不需要这步）
 
 ### 命令行
 
@@ -159,36 +237,21 @@ python3 mi_router_restart.py --dry-run         # 试登录，不重启
 python3 mi_router_restart.py --only 192.168.31.20   # 只重启指定设备
 python3 mi_router_restart.py --install-timer   # 安装 systemd 定时器
 python3 mi_router_restart.py --status          # 看配置和定时器状态
+python3 mi_router_restart.py --version         # 看版本
 python3 mi_router_restart.py                   # 立刻全量执行一次
 ```
 
-## Docker 部署
+> Docker 部署下这些命令同样可用，在容器里执行：
+> `docker compose exec mi-router-restart-helper python3 mi_router_restart.py --probe`
 
-不想碰 systemd、不想在宿主机装 Python 的话，用 Docker 最省事。
+## Docker 部署详解
 
-### 快速开始
-
-```bash
-git clone https://github.com/MemoryPX12138/MiRouterRestartHelper.git
-cd MiRouterRestartHelper
-
-cp config.example.yml config.yml
-printf '%s' '你的路由器管理密码' > .router-password
-chmod 600 .router-password
-
-# 改 config.yml 里的设备 IP，然后：
-cd docker
-PUID=$(id -u) PGID=$(id -g) docker compose up -d
-
-docker compose logs -f          # 看启动日志，里面有一次性的设置码
-```
-
-然后浏览器打开 `http://<这台机器的IP>:17865`，用设置码创建管理员账号。
+部署步骤见 [快速开始 · 方式一](#方式一docker推荐)。这里只讲那些「踩过才知道」的细节。
 
 ### 不用 compose 的话
 
 ```bash
-docker build -t mi-router-restart-helper:1.1.0 .
+docker build -t mi-router-restart-helper:1.1.1 .
 
 docker run -d --name mi-router-restart-helper \
   --restart unless-stopped \
@@ -199,7 +262,7 @@ docker run -d --name mi-router-restart-helper \
   -v "$PWD/.router-password:/app/.router-password" \
   -v "$PWD/logs:/app/logs" \
   -v "$PWD/data:/app/data" \
-  mi-router-restart-helper:1.1.0
+  mi-router-restart-helper:1.1.1
 ```
 
 ### 部署后的样子
@@ -260,7 +323,7 @@ compose 里用 `PUID=$(id -u) PGID=$(id -g)` 传进去即可。
 项目**没有编译步骤** —— 是纯 Python + 静态前端，`git clone` 下来就能跑。
 "构建"指的是打发布包。
 
-### 方式一：直接跑源码（推荐）
+### 方式一：跑源码（不需要打包）
 
 ```bash
 pip3 install -r requirements.txt
@@ -589,7 +652,7 @@ python3 mi_router_restart.py --probe
 
 ## 版本与发布
 
-当前版本：**v1.1.0**（见 [CHANGELOG.md](CHANGELOG.md)）
+当前版本：**v1.1.1**（见 [CHANGELOG.md](CHANGELOG.md)）
 
 ### 版本号约定
 
@@ -614,8 +677,8 @@ python3 mi_router_restart.py --probe
 ### 查看当前版本
 
 ```bash
-python3 mi_router_restart.py --version    # MiRouterRestartHelper 1.1.0
-python3 panel.py --version                # MiRouterRestartHelper panel 1.1.0
+python3 mi_router_restart.py --version    # MiRouterRestartHelper 1.1.1
+python3 panel.py --version                # MiRouterRestartHelper panel 1.1.1
 cat VERSION
 ```
 

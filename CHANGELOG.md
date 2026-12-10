@@ -10,6 +10,50 @@
 
 ---
 
+## v1.1.1
+
+**发布日期**：2026-12-11
+**主题**：文档 —— 改为优先推荐 Docker 部署
+
+### 背景
+
+两种部署方式（Docker / 源码 + systemd）在 README 里是平级的，用户容易照第一个看到的方式装，
+结果撞上 Python 版本、systemd 单元、路径带空格、权限这些本来可以完全避开的问题。
+
+Docker 方式把这些全解决了：容器里自带调度器（`panel.py --schedule`），
+不需要装 Python、不需要配 systemd、升级只是换镜像。
+
+### 改动
+
+- README「快速开始」重构：**Docker 提为「方式一（推荐）」**，源码方式降为「方式二」
+- README 开篇与特性表明确点出推荐 Docker
+- 原「Docker 部署」章节改名为「Docker 部署详解」，去掉与快速开始重复的入门步骤，
+  只保留踩过坑的细节（host 网络、内置调度器、不能和 systemd 定时器同时开、PUID/PGID、挂载权限）
+- 新增「升级到新版本」小节，说明 `docker compose down && up -d --build`
+- 补充 Docker 下执行命令行工具的写法（`docker compose exec ...`）
+- `install.sh` 结尾提示优先考虑 Docker
+- `AGENTS.md` 新增「部署方式约定」：所有面向用户的文档/脚本/回复都必须优先推荐 Docker
+
+### 影响
+
+**无代码变更，不影响任何已有部署。** 已装好的用户不需要做任何事。
+
+### 升级说明
+
+只是想看到新文档的话，拉一下仓库即可：
+
+```bash
+git pull
+```
+
+Docker 用户如果要跟到本版本（仅文档变化，可选）：
+
+```bash
+cd docker && docker compose down && docker compose up -d --build
+```
+
+---
+
 ## v1.1.0
 
 **发布日期**：2026-12-11

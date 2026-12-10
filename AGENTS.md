@@ -59,7 +59,24 @@ project_version()   # -> "1.1.0"
 
 ---
 
-## 三、代码约定
+## 三、部署方式约定
+
+**所有面向用户的文档、安装脚本、Issue 回复，都必须优先推荐 Docker 部署。**
+
+理由：容器里自带调度器（`panel.py --schedule`），用户不需要装 Python、不需要配 systemd、
+不需要处理权限和路径空格问题，升级只是换镜像。源码方式只作为「没有 Docker 的环境」的备选。
+
+具体做法：
+
+- README 的「快速开始」把 Docker 放成「方式一（推荐）」，源码方式降为「方式二」
+- `install.sh` 结尾要提示优先考虑 Docker
+- 新增部署相关内容时，先想 Docker 怎么做，再想源码怎么做
+- Docker 特有的坑（必须 host 网络、内置调度器、不能和 systemd 定时器同时开、PUID/PGID）
+  在 README 的「Docker 部署详解」里维护，不要在别处重复
+
+---
+
+## 四、代码约定
 
 ### 设备身份一律用 MAC，不要用 IP
 
@@ -102,7 +119,7 @@ up, missing = core.wait_up(devices, timeout=5, poll=0.1)
 
 ---
 
-## 四、安全底线
+## 五、安全底线
 
 - `.env`、`config.yml`、`.router-password`、`.panel-auth.json` 绝对不能进版本库
 - 提交前跑一遍：`git status --short` + `git check-ignore -v .env`
