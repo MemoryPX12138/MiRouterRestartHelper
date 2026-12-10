@@ -1739,7 +1739,7 @@ def build_parser() -> argparse.ArgumentParser:
                "  %(prog)s --topology            读 mesh 拓扑，给出重启顺序\n"
                "  %(prog)s --probe               只读预检（不需要密码）\n"
                "  %(prog)s --dry-run             试登录，不重启\n"
-               "  %(prog)s --only 192.168.31.20  只重启指定设备\n"
+               "  %(prog)s --only 192.168.1.20  只重启指定设备\n"
                "  %(prog)s --install-timer       安装每天定时任务\n"
                "  python3 panel.py               打开图形设置面板\n",
     )

@@ -167,10 +167,10 @@ POST /cgi-bin/luci/;stok=<token>/api/xqsystem/reboot?client=web
 
 ```json
 {
-  "ip": "192.168.31.20",
+  "ip": "192.168.1.20",
   "mac": "AA:BB:CC:DD:EE:20",
   "isap": 8,
-  "parent": "AA:BB:CC:DD:EE:10",      // ← 上级是 192.168.31.10
+  "parent": "AA:BB:CC:DD:EE:10",      // ← 上级是 192.168.1.10
   "origin_name": "MiWiFi-RB03"
 }
 ```
@@ -188,11 +188,11 @@ POST /cgi-bin/luci/;stok=<token>/api/xqsystem/reboot?client=web
   "graph": {
     "ip": "192.168.31.1", "mode": 0,
     "leafs": [
-      { "ip": "192.168.31.10", "link_type": "wired", "leafs": [] },
-      { "ip": "192.168.31.11", "link_type": "wired",
+      { "ip": "192.168.1.10", "link_type": "wired", "leafs": [] },
+      { "ip": "192.168.1.11", "link_type": "wired",
         "leafs": [
-          { "ip": "192.168.31.20", "link_type": "wired" },
-          { "ip": "192.168.31.21", "link_type": "wireless" }
+          { "ip": "192.168.1.20", "link_type": "wired" },
+          { "ip": "192.168.1.21", "link_type": "wireless" }
         ] }
     ]
   }
@@ -284,8 +284,8 @@ POST /cgi-bin/luci/;stok=<token>/api/xqsystem/reboot?client=web
 一次全屋重启后，脚本日志和面板状态互相矛盾：
 
 ```
-日志：  192.168.1.50 已回线（55s）      ← 说 AX6S 回来了
-面板：  192.168.1.50 离线               ← 说 AX6S 不在线
+日志：  192.168.1.50 已回线（55s）      ← 说子路由 A 回来了
+面板：  192.168.1.50 离线               ← 说子路由 A 不在线
 日志：  192.168.1.30 终检未在线          ← 说父节点失败
 实际：  所有设备都在线
 ```
@@ -296,8 +296,8 @@ POST /cgi-bin/luci/;stok=<token>/api/xqsystem/reboot?client=web
 
 | 设备 | 重启前 | 重启后 |
 |---|---|---|
-| Redmi AX6S (RB03) | 192.168.1.50 | **192.168.1.51** |
-| BE3600 Pro (RN01) | 192.168.1.60 | **192.168.1.61** |
+| 子路由 A (RB03) | 192.168.1.50 | **192.168.1.51** |
+| 子路由 B (RN01) | 192.168.1.60 | **192.168.1.61** |
 
 判定逻辑如果建立在「固定 IP 是否响应」上，就会同时出现假阳性和假阴性：
 
@@ -324,7 +324,7 @@ mesh 是 L2 桥接的，所以子节点（挂在其它节点下面的）在本�
 
 ```
 192.168.1.20   ARP=AA:BB:CC:DD:EE:20   ← 它自己
-192.168.1.30  ARP=AA:BB:CC:DD:EE:30   ← 它的父节点
+192.168.1.30   ARP=AA:BB:CC:DD:EE:30   ← 它的父节点
 ```
 
 如果哪天遇到非桥接的组网（三层 mesh），ARP 会退化成网关/父节点 MAC，

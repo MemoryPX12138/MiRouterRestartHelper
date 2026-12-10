@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20systemd-lightgrey.svg)](#快速开始)
-[![](https://img.shields.io/badge/version-1.1.1-4D6BFE?style=flat-square)](CHANGELOG.md)
+[![](https://img.shields.io/badge/version-1.1.2-4D6BFE?style=flat-square)](CHANGELOG.md)
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
 
 [功能](#功能特性) · [截图](#界面截图) · [快速开始](#快速开始) · [Docker 部署](#docker-部署详解) · [构建与打包](#构建与打包) · [原理](#工作原理) · [FAQ](#常见问题)
@@ -234,7 +234,7 @@ python3 mi_router_restart.py --discover        # 扫描网段 + 读拓扑，给�
 python3 mi_router_restart.py --topology        # 只看 mesh 上下级关系和推荐顺序
 python3 mi_router_restart.py --probe           # 只读预检，不需要密码
 python3 mi_router_restart.py --dry-run         # 试登录，不重启
-python3 mi_router_restart.py --only 192.168.31.20   # 只重启指定设备
+python3 mi_router_restart.py --only 192.168.1.20   # 只重启指定设备
 python3 mi_router_restart.py --install-timer   # 安装 systemd 定时器
 python3 mi_router_restart.py --status          # 看配置和定时器状态
 python3 mi_router_restart.py --version         # 看版本
@@ -251,7 +251,7 @@ python3 mi_router_restart.py                   # 立刻全量执行一次
 ### 不用 compose 的话
 
 ```bash
-docker build -t mi-router-restart-helper:1.1.1 .
+docker build -t mi-router-restart-helper:1.1.2 .
 
 docker run -d --name mi-router-restart-helper \
   --restart unless-stopped \
@@ -262,7 +262,7 @@ docker run -d --name mi-router-restart-helper \
   -v "$PWD/.router-password:/app/.router-password" \
   -v "$PWD/logs:/app/logs" \
   -v "$PWD/data:/app/data" \
-  mi-router-restart-helper:1.1.1
+  mi-router-restart-helper:1.1.2
 ```
 
 ### 部署后的样子
@@ -427,12 +427,14 @@ python3 mi_router_restart.py --discover --subnet 10.0.0.0/24
 
 ### 为什么不能用 IP 当身份
 
-路由器重启后 **DHCP 会重新分配地址**。实测过：一次全屋重启后
+路由器重启后 **DHCP 会重新分配地址**，设备重启后拿到的新 IP 通常和旧的不一样：
 
 ```
-AX6S      192.168.1.50 → 192.168.1.51
-BE3600    192.168.1.60 → 192.168.1.61
+子路由 A   192.168.1.50 → 192.168.1.51
+子路由 B   192.168.1.60 → 192.168.1.61
 ```
+
+> 示例中的 IP / MAC 均为虚构，仅用于说明。
 
 如果用「某个固定 IP 有没有响应」来判断，必然出错，而且是两种错法同时出现：
 
@@ -652,7 +654,7 @@ python3 mi_router_restart.py --probe
 
 ## 版本与发布
 
-当前版本：**v1.1.1**（见 [CHANGELOG.md](CHANGELOG.md)）
+当前版本：**v1.1.2**（见 [CHANGELOG.md](CHANGELOG.md)）
 
 ### 版本号约定
 
@@ -677,8 +679,8 @@ python3 mi_router_restart.py --probe
 ### 查看当前版本
 
 ```bash
-python3 mi_router_restart.py --version    # MiRouterRestartHelper 1.1.1
-python3 panel.py --version                # MiRouterRestartHelper panel 1.1.1
+python3 mi_router_restart.py --version    # MiRouterRestartHelper 1.1.2
+python3 panel.py --version                # MiRouterRestartHelper panel 1.1.2
 cat VERSION
 ```
 
