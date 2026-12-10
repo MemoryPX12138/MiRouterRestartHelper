@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiRouterRestartHelper · 小米 Mesh 路由定时重启助手</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📶</text></svg>">
+</head>
+<body>
+
+<!-- ═══════════════ 登录 / 首次设置 ═══════════════ -->
+<div class="auth-view" id="auth-view" hidden>
+  <div class="auth-card">
+    <div class="auth-head">
+      <span class="logo">📶</span>
+      <h1>MiRouterRestartHelper</h1>
+      <p class="sub" id="auth-sub">小米 Mesh 路由定时重启助手</p>
+    </div>
+
+    <!-- 登录 -->
+    <form id="form-login" hidden>
+      <label class="field">
+        <span>用户名</span>
+        <input type="text" id="login-user" autocomplete="username" required>
+      </label>
+      <label class="field">
+        <span>密码</span>
+        <input type="password" id="login-pwd" autocomplete="current-password" required>
+      </label>
+      <button class="btn primary block" type="submit">登录</button>
+    </form>
+
+    <!-- 首次设置 -->
+    <form id="form-setup" hidden>
+      <p class="hint setup-note">
+        首次使用，请创建管理员账号。<strong>设置码</strong>在启动面板的终端里，
+        只有能看到那段输出的人才能完成注册。
+      </p>
+      <label class="field">
+        <span>设置码</span>
+        <input type="text" id="setup-code" class="code-input" placeholder="例如 A1B2C3" autocomplete="off" spellcheck="false" required>
+      </label>
+      <label class="field">
+        <span>用户名</span>
+        <input type="text" id="setup-user" placeholder="1~64 个字符，中英文都行" autocomplete="username" required>
+      </label>
+      <label class="field">
+        <span>密码</span>
+        <input type="password" id="setup-pwd" placeholder="至少 8 位，支持任意特殊字符" autocomplete="new-password" required>
+      </label>
+      <label class="field">
+        <span>确认密码</span>
+        <input type="password" id="setup-pwd2" autocomplete="new-password" required>
+      </label>
+      <button class="btn primary block" type="submit">创建并登录</button>
+    </form>
+
+    <p class="auth-msg" id="auth-msg"></p>
+  </div>
+</div>
+
+<!-- ═══════════════ 主体 ═══════════════ -->
+<div id="app-view" hidden>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">📶</span>
+    <div>
+      <h1>MiRouterRestartHelper</h1>
+      <p class="sub">小米 Mesh 路由定时重启助手 · 不刷机 / 不改路由器配置</p>
+    </div>
+  </div>
+  <div class="badges">
+    <span class="badge" id="badge-online">— 在线</span>
+    <span class="badge" id="badge-schedule">每天 —</span>
+    <span class="badge" id="badge-timer">定时器 —</span>
+    <span class="badge" id="badge-pwd">路由器密码 —</span>
+    <button class="btn ghost" id="btn-refresh" title="重新探测">↻ 刷新</button>
+    <div class="user-menu">
+      <span class="badge" id="badge-user">—</span>
+      <button class="btn ghost small" id="btn-change-pwd">改密码</button>
+      <button class="btn ghost small" id="btn-logout">退出</button>
+    </div>
+  </div>
+</header>
+
+<main>
+
+  <!-- ─────────── 设备 ─────────── -->
+  <section class="card">
+    <div class="card-head">
+      <h2>设备与重启顺序</h2>
+      <div class="head-actions">
+        <button class="btn ghost small" id="btn-sort">按 IP 排序</button>
+        <button class="btn ghost small" id="btn-discover">🔍 扫描网段</button>
+        <button class="btn ghost small" id="btn-add">+ 添加设备</button>
+      </div>
+    </div>
+    <p class="hint">
+      列表顺序即重启顺序：<strong>叶子节点在前，父节点在后，网关最后</strong>。
+      先重启子节点并等它们全部回线，最后才动网关 —— 否则网关一断就分不清是哪台没回来。
+    </p>
+    <div class="table-wrap">
+      <table id="node-table">
+        <thead>
+          <tr>
+            <th style="width:42px">#</th>
+            <th style="width:170px">IP 地址</th>
+            <th>名称</th>
+            <th style="width:150px">型号</th>
+            <th style="width:90px">固件</th>
+            <th style="width:80px">登录</th>
+            <th style="width:90px">网关</th>
+            <th style="width:150px">操作</th>
+          </tr>
+        </thead>
+        <tbody id="node-body"></tbody>
+      </table>
+    </div>
+    <p class="hint" id="node-empty" hidden>还没有设备。点「🔍 扫描网段」自动发现，或手动「+ 添加设备」。</p>
+
+    <!-- 网段扫描结果 -->
+    <div class="discover-box" id="discover-box" hidden>
+      <div class="discover-head">
+        <strong>扫描结果</strong>
+        <span class="muted" id="discover-summary"></span>
+        <span class="spacer"></span>
+        <button class="btn ghost small" id="btn-discover-sort" title="按 mesh 上下级关系重排">⇅ 按拓扑排序</button>
+        <button class="btn ghost small" id="btn-discover-close">关闭</button>
+        <button class="btn primary small" id="btn-discover-add">添加选中</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:36px"></th>
+              <th style="width:146px">IP 地址</th>
+              <th>型号</th>
+              <th style="width:146px">上级</th>
+              <th style="width:52px">层级</th>
+              <th style="width:74px">固件</th>
+              <th style="width:72px">登录</th>
+              <th style="width:108px">状态</th>
+            </tr>
+          </thead>
+          <tbody id="discover-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ─────────── 设置 ─────────── -->
+  <section class="card">
+    <div class="card-head"><h2>定时与通知</h2></div>
+    <div class="grid">
+      <label class="field">
+        <span>每天几点重启</span>
+        <input type="time" id="in-schedule" value="06:00">
+      </label>
+
+      <label class="field">
+        <span>通知方式</span>
+        <select id="in-driver">
+          <option value="fnos">飞牛 NAS 系统通知</option>
+          <option value="webhook">Webhook（POST JSON）</option>
+          <option value="none">不通知</option>
+        </select>
+      </label>
+
+      <label class="field span2" id="field-webhook" hidden>
+        <span>Webhook 地址</span>
+        <input type="url" id="in-webhook" placeholder="https://example.com/notify">
+      </label>
+
+      <label class="field">
+        <span>路由器管理密码</span>
+        <div class="inline">
+          <input type="password" id="in-password" placeholder="留空则不修改" autocomplete="new-password">
+          <button class="btn ghost small" id="btn-save-pwd">保存</button>
+        </div>
+        <small class="muted">登录小米路由器后台用的密码（不是面板密码），只存本地 .router-password，权限 600</small>
+      </label>
+
+      <div class="field">
+        <span>通知时机</span>
+        <label class="check"><input type="checkbox" id="in-on-success" checked> 成功也发一条</label>
+        <label class="check"><input type="checkbox" id="in-on-failure" checked> 失败一定发</label>
+      </div>
+    </div>
+
+    <div class="card-foot">
+      <button class="btn primary" id="btn-save">保存设置</button>
+      <span class="muted" id="save-state"></span>
+    </div>
+  </section>
+
+  <!-- ─────────── 操作 ─────────── -->
+  <section class="card">
+    <div class="card-head"><h2>操作</h2></div>
+    <div class="actions">
+      <button class="btn" data-run="probe">① 预检设备</button>
+      <button class="btn" data-run="dry-run">② 试登录</button>
+      <button class="btn" data-run="notify-test">🔔 测试通知</button>
+      <button class="btn" data-run="install-timer">⏱ 安装定时器</button>
+      <button class="btn danger" data-run="reboot" id="btn-reboot-all">⚠ 立即重启全部</button>
+    </div>
+    <p class="hint">
+      建议按 ① → ② → 单台重启 → 全量的顺序验证。
+      单台重启请用设备行里的「重启」按钮，先从影响最小的那台开始。
+    </p>
+  </section>
+
+  <!-- ─────────── 任务输出 ─────────── -->
+  <section class="card" id="card-job" hidden>
+    <div class="card-head">
+      <h2>执行输出 <span class="tag" id="job-kind"></span></h2>
+      <div class="head-actions">
+        <span class="status-dot" id="job-dot"></span>
+        <span class="muted" id="job-state">—</span>
+      </div>
+    </div>
+    <pre class="console" id="job-log"></pre>
+  </section>
+
+  <!-- ─────────── 日志 ─────────── -->
+  <section class="card">
+    <div class="card-head">
+      <h2>运行日志</h2>
+      <div class="head-actions">
+        <button class="btn ghost small" id="btn-log-refresh">刷新</button>
+      </div>
+    </div>
+    <pre class="console tall" id="file-log">（暂无日志）</pre>
+  </section>
+
+</main>
+
+<footer>
+  <span>MiRouterRestartHelper · MIT License</span>
+  <span id="footer-path" class="muted"></span>
+</footer>
+
+</div><!-- /app-view -->
+
+<!-- ═══════════════ 改密码弹窗 ═══════════════ -->
+<div class="modal" id="modal-pwd" hidden>
+  <div class="modal-card">
+    <h3>修改面板密码</h3>
+    <label class="field">
+      <span>原密码</span>
+      <input type="password" id="pwd-old" autocomplete="current-password">
+    </label>
+    <label class="field">
+      <span>新密码</span>
+      <input type="password" id="pwd-new" placeholder="至少 8 位，支持任意特殊字符" autocomplete="new-password">
+    </label>
+    <p class="auth-msg" id="pwd-msg"></p>
+    <div class="modal-foot">
+      <button class="btn ghost" id="pwd-cancel">取消</button>
+      <button class="btn primary" id="pwd-ok">确认修改</button>
+    </div>
+    <p class="hint">改完所有设备都要重新登录。</p>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

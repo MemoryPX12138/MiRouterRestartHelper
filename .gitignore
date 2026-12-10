@@ -1,0 +1,40 @@
+# ⚠️ 密钥 / 凭据 —— 绝对不能提交
+.env
+.env.*
+!.env.example
+
+# 本机配置：含真实网络拓扑，不提交
+config.yml
+
+# 路由器管理密码
+.router-password
+*.secret
+
+# 面板登录账号（哈希后的）
+.panel-auth.json
+.panel-auth.tmp
+
+# 运行日志
+logs/
+*.log
+
+# Docker 部署时的可变状态（面板账号）
+data/
+
+# 由 --install-timer / install.sh 生成的 systemd 单元（路径与本机相关）
+systemd/*.service
+systemd/*.timer
+
+# 发布包产物
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/

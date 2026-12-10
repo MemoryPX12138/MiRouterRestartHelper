@@ -1,0 +1,68 @@
+# 小米 Mesh 定时重启 · 配置示例
+#
+# 用法：复制成 config.yml 再按自己家的情况改
+#   cp config.example.yml config.yml
+#
+# config.yml 里含你的网络拓扑，已在 .gitignore 中排除，不会被提交到仓库。
+
+# ── 设置面板 ──────────────────────────────────────────
+# 面板默认只监听本机。想从局域网访问改成 0.0.0.0（首次访问会要求设置账号密码）。
+panel:
+  host: 127.0.0.1
+  port: 17865
+  # 仅 Docker 部署（panel.py --schedule）有效。
+  # false（默认）= 容器启动时如果今天的时间已经过了，不补跑，避免一启动就重启全屋。
+  # true = 补跑一次。
+  catch_up: false
+
+# ── 定时 ──────────────────────────────────────────────
+# 每天几点重启，24 小时制 HH:MM，用系统本地时区
+# 改完之后需要在面板点「安装定时器」，或执行 python3 mi_router_restart.py --install-timer
+schedule: "06:00"
+
+# ── 密码 ──────────────────────────────────────────────
+# 路由器管理密码所在的文件（相对本配置文件目录，或写绝对路径）
+# 文件内容就是密码本身，权限建议 600
+password_file: .router-password
+
+# ── 设备 ──────────────────────────────────────────────
+# 列表顺序 = 重启顺序。叶子节点在前，父节点在后，网关最后。
+#   ip       必填，路由器在局域网里的地址
+#   name     选填，显示用的名字
+#   gateway  选填，true 表示这是主路由/网关，会放到第二阶段最后重启
+nodes:
+  - ip: 192.168.31.1
+    name: 主路由
+    gateway: true
+  - ip: 192.168.31.2
+    name: 子路由 A
+  - ip: 192.168.31.3
+    name: 子路由 B
+
+# ── 节奏 ──────────────────────────────────────────────
+timing:
+  reboot_interval: 2      # 每台之间间隔秒数
+  down_timeout: 90        # 等待确认「真的掉线了」的上限（确认指令生效）
+  recover_timeout: 600    # 等待全部回线的上限
+  recover_poll: 10        # 回线轮询间隔
+
+# ── 通知 ──────────────────────────────────────────────
+notify:
+  # fnos    = 飞牛 NAS 系统通知（走本地 socket，断网也能发）
+  # webhook = 通用 POST JSON，可接自己的网关 / ntfy / Bark 等
+  # none    = 不通知，只写日志
+  driver: fnos
+  on_success: true        # 成功也发一条（嫌吵改 false）
+  on_failure: true        # 失败一定发
+  webhook_url: ""         # driver=webhook 时必填，例如 https://ntfy.sh/my-topic
+  from: trim.mi-router-restart   # 通知来源标识
+
+  # 飞牛专用。踩过坑，别乱改：
+  #   uid=1 + format=text   ← 实测正常显示（默认）
+  #   uid=0 + format=text   ← 飞牛直接拒绝（errno=0xFFFF）
+  #   format=i18n           ← 飞牛不认 template 键，会把整段 JSON 当正文显示出来
+  uid: 1
+  format: text
+
+# ── 日志 ──────────────────────────────────────────────
+log_file: logs/restart.log

@@ -1,0 +1,48 @@
+# MiRouterRestartHelper · Docker Compose 部署
+#
+#   cd docker
+#   PUID=$(id -u) PGID=$(id -g) docker compose up -d
+#
+# 前置：项目根目录要有 config.yml（改好设备 IP）和 .router-password
+#
+# ⚠️ 这个文件特意放在 docker/ 子目录，而不是项目根目录 ——
+#    Docker Compose 会自动读取 compose 文件同目录下的 `.env`。
+#    如果根目录有个 `.env` 存着你自己的密钥（比如 GitHub token），
+#    放在根目录就有被 Compose 读进来、甚至被 `docker compose config` 打出来的风险。
+#    放子目录里，Compose 的 `.env` 查找范围就隔离了。
+#
+# PUID/PGID 用宿主当前用户的 uid/gid，否则容器里的非 root 用户写不进挂载目录。
+
+services:
+  mi-router-restart-helper:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: mi-router-restart-helper:1.0.0
+    container_name: mi-router-restart-helper
+    restart: unless-stopped
+
+    # ── 必须用 host 网络 ──
+    # 网段扫描靠容器所在网卡推断 /24。桥接模式下容器拿到的是 172.x 的 docker 内网地址，
+    # 会去扫一个不存在的网段，一台设备都扫不到。
+    # host 模式让容器直接用宿主网卡：扫得对网段，面板端口也直接开在宿主上。
+    network_mode: host
+
+    # 以宿主用户身份跑，挂载目录才能正常读写
+    user: "${PUID:-1000}:${PGID:-1000}"
+
+    environment:
+      - TZ=Asia/Shanghai
+
+    volumes:
+      # 必须可写：面板的「保存设置」「保存路由器密码」会直接写这两个文件。
+      # 挂成 :ro 的话这两个按钮会报 Read-only file system。
+      - ../config.yml:/app/config.yml
+      - ../.router-password:/app/.router-password
+      # 可变状态
+      - ../logs:/app/logs
+      - ../data:/app/data
+
+    # 容器里没有 systemd，定时靠 panel.py --schedule（见 Dockerfile CMD）。
+    # 想改回用宿主 systemd 定时器：去掉 CMD 里的 --schedule，
+    # 并启用宿主的 mi-router-restart.timer —— 两者只能留一个，否则一天重启两次。
