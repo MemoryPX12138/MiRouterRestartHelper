@@ -10,6 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20systemd-lightgrey.svg)](#快速开始)
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
 
 [功能](#功能特性) · [截图](#界面截图) · [快速开始](#快速开始) · [构建与打包](#构建与打包) · [原理](#工作原理) · [FAQ](#常见问题)
 
@@ -539,10 +540,3 @@ python3 mi_router_restart.py --probe
 [sbilly/pyMiWiFi](https://github.com/sbilly/pyMiWiFi)。
 本项目是针对新固件的重写：修掉了老项目只支持 SHA1、以及「多节点重启实际只重启主路由」两个问题。
 
----
-
-<div align="right">
-
-[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
-
-</div>
