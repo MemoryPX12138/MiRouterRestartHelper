@@ -10,6 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%2F%20systemd-lightgrey.svg)](#快速开始)
+[![](https://img.shields.io/badge/version-1.1.0-4D6BFE?style=flat-square)](CHANGELOG.md)
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
 
 [功能](#功能特性) · [截图](#界面截图) · [快速开始](#快速开始) · [构建与打包](#构建与打包) · [原理](#工作原理) · [FAQ](#常见问题)
@@ -187,7 +188,7 @@ docker compose logs -f          # 看启动日志，里面有一次性的设置�
 ### 不用 compose 的话
 
 ```bash
-docker build -t mi-router-restart-helper:1.0.0 .
+docker build -t mi-router-restart-helper:1.1.0 .
 
 docker run -d --name mi-router-restart-helper \
   --restart unless-stopped \
@@ -198,7 +199,7 @@ docker run -d --name mi-router-restart-helper \
   -v "$PWD/.router-password:/app/.router-password" \
   -v "$PWD/logs:/app/logs" \
   -v "$PWD/data:/app/data" \
-  mi-router-restart-helper:1.0.0
+  mi-router-restart-helper:1.1.0
 ```
 
 ### 部署后的样子
@@ -559,6 +560,8 @@ MiRouterRestartHelper/
 ├── mi_router_restart.py   核心逻辑 + 命令行
 ├── panel.py               图形设置面板（标准库 HTTP 服务）
 ├── static/                面板前端（纯 HTML/CSS/JS，无构建）
+├── CHANGELOG.md           版本更新日志
+├── VERSION                版本号（单一来源，代码从这里读）
 ├── config.example.yml     配置模板
 ├── Dockerfile             Docker 镜像定义
 ├── docker/docker-compose.yml  Docker Compose 部署
@@ -583,6 +586,38 @@ python3 mi_router_restart.py --probe
 ```
 
 调试时把 `config.yml` 的 `notify.driver` 设成 `none`，避免测试通知刷屏。
+
+## 版本与发布
+
+当前版本：**v1.1.0**（见 [CHANGELOG.md](CHANGELOG.md)）
+
+### 版本号约定
+
+遵循 [语义化版本](https://semver.org/lang/zh-CN/)：
+
+| 变化类型 | 版本位 | 例子 |
+|---|---|---|
+| 不兼容变更（配置结构、命令行参数大改） | 主版本 `x.0.0` | 1.0.0 → 2.0.0 |
+| 新功能 / 重要 bug 修复 | 次版本 `x.y.0` | 1.0.0 → 1.1.0 |
+| 小修补 | 修订号 `x.y.z` | 1.1.0 → 1.1.1 |
+
+### 发版流程（每次修改都要走）
+
+1. 改 `VERSION` 文件（**版本号唯一来源，代码从它读，不要写死在 .py 里**）
+2. 在 `CHANGELOG.md` 顶部新增一节，按「背景 / 修复内容 / 影响 / 升级说明」分条写清
+3. 提交，然后打标签：`git tag -a v1.1.0 -m "..."`，推送 `git push origin main --tags`
+4. **必做**：在 GitHub 上创建对应的 Release，说明直接从 `CHANGELOG.md` 对应小节取
+
+> 约定：**任何 bug 修复都不能只提交代码了事**，必须同时带上版本号小更迭 + Release 说明。
+> 这样用户才能一眼看出「要不要升级」。
+
+### 查看当前版本
+
+```bash
+python3 mi_router_restart.py --version    # MiRouterRestartHelper 1.1.0
+python3 panel.py --version                # MiRouterRestartHelper panel 1.1.0
+cat VERSION
+```
 
 ## License
 

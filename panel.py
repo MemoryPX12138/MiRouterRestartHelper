@@ -45,6 +45,16 @@ from urllib.parse import parse_qs, urlparse
 import mi_router_restart as core
 
 BASE_DIR = Path(__file__).resolve().parent
+
+
+def project_version() -> str:
+    """从 VERSION 文件读版本号，保持单一来源，不在代码里写死。"""
+    try:
+        return (BASE_DIR / "VERSION").read_text(encoding="utf-8").strip() or "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
 STATIC_DIR = BASE_DIR / "static"
 AUTH_FILE = BASE_DIR / ".panel-auth.json"
 
@@ -621,7 +631,7 @@ class App:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "MiRouterRestartHelper/1.0.0"
+    server_version = f"MiRouterRestartHelper/{project_version()}"
     app: App
 
     def log_message(self, fmt: str, *args) -> None:  # 静音默认访问日志
@@ -936,6 +946,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--auth-file", help="账号文件路径（默认项目目录下的 .panel-auth.json）")
     ap.add_argument("--schedule", action="store_true",
                     help="启用进程内定时器（Docker 部署用，不依赖 systemd）")
+    ap.add_argument("-V", "--version", action="version",
+                    version=f"MiRouterRestartHelper panel {project_version()}")
     args = ap.parse_args(argv)
 
     # 输出重定向到文件时也保持行缓冲，否则启动横幅（含设置码）会卡在缓冲区里

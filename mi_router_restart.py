@@ -81,6 +81,14 @@ DEFAULT_CONFIG: dict = {
 }
 
 
+def project_version() -> str:
+    """从 VERSION 文件读版本号（单一来源）。"""
+    try:
+        return (BASE_DIR / "VERSION").read_text(encoding="utf-8").strip() or "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
 def config_path(path: str | os.PathLike | None = None) -> Path:
     if path:
         return Path(path).expanduser().resolve()
@@ -1748,6 +1756,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--print-timer", action="store_true", help="打印将生成的 systemd 单元")
     ap.add_argument("--status", action="store_true", help="查看当前配置与定时器状态")
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("-V", "--version", action="version",
+                    version=f"MiRouterRestartHelper {project_version()}")
     return ap
 
 
