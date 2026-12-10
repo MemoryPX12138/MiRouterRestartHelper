@@ -27,7 +27,10 @@ password_file: .router-password
 
 # ── 设备 ──────────────────────────────────────────────
 # 列表顺序 = 重启顺序。叶子节点在前，父节点在后，网关最后。
-#   ip       必填，路由器在局域网里的地址
+#   ip       必填，路由器在局域网里的地址（只是「当前在哪」的缓存）
+#   mac      强烈建议填！设备真实身份。DHCP 换 IP 后靠它找回设备。
+#            首次运行 `--probe` / `--discover` 会自动补齐
+#   hardware 选填，硬件代号（如 RD08 / RN01），自动补齐，用于按型号认领
 #   name     选填，显示用的名字
 #   gateway  选填，true 表示这是主路由/网关，会放到第二阶段最后重启
 nodes:
@@ -36,15 +39,22 @@ nodes:
     gateway: true
   - ip: 192.168.31.2
     name: 子路由 A
+    mac: AA:BB:CC:DD:EE:01
   - ip: 192.168.31.3
     name: 子路由 B
+    mac: AA:BB:CC:DD:EE:02
 
 # ── 节奏 ──────────────────────────────────────────────
 timing:
   reboot_interval: 2      # 每台之间间隔秒数
-  down_timeout: 90        # 等待确认「真的掉线了」的上限（确认指令生效）
+  down_timeout: 120       # 等待确认「真的掉线了」的上限
   recover_timeout: 600    # 等待全部回线的上限
   recover_poll: 10        # 回线轮询间隔
+  verify_confirm: 2       # 掉线/回线都要连续确认几次才算数（防误判）
+  final_grace: 180        # 终检宽限期：这期间持续找不到才算真失败
+
+# IP 变了要不要自动写回配置（DHCP 重新分配时很有用，建议 true）
+auto_update_ips: true
 
 # ── 通知 ──────────────────────────────────────────────
 notify:

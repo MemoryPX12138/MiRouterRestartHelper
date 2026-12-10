@@ -158,8 +158,11 @@
       tr.dataset.ip = node.ip;
       tr.innerHTML = `
         <td class="muted">${index + 1}</td>
-        <td><input class="ip" type="text" value="${esc(node.ip)}" data-field="ip"
-                   spellcheck="false" autocomplete="off"></td>
+        <td>
+          <input class="ip" type="text" value="${esc(node.ip)}" data-field="ip"
+                 spellcheck="false" autocomplete="off">
+          <span class="ip-note muted"></span>
+        </td>
         <td><input type="text" value="${esc(node.name || '')}" data-field="name"
                    placeholder="例如：二楼子路由" autocomplete="off"></td>
         <td class="cell-model muted">—</td>
@@ -192,6 +195,17 @@
         fwCell.textContent = '—';
         algoCell.innerHTML = '—';
         return;
+      }
+      const note = tr.querySelector('.ip-note');
+      if (note) {
+        if (info.ip_moved && info.current_ip) {
+          note.textContent = `现在 ${info.current_ip}`;
+          note.className = 'ip-note chip sha1';
+          note.title = 'DHCP 重新分配了地址。点「预检设备」或「扫描网段」可自动修正配置。';
+        } else {
+          note.textContent = '';
+          note.className = 'ip-note muted';
+        }
       }
       if (!info.online) {
         modelCell.innerHTML = '<span class="dot bad"></span><span class="muted">离线</span>';

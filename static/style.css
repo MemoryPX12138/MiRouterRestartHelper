@@ -314,3 +314,7 @@ footer {
 .discover-box td { padding: 7px 10px; }
 
 .mono { font-family: var(--mono); }
+
+/* IP 漂移提示 */
+.ip-note { font-size: 11px; margin-left: 4px; white-space: nowrap; }
+.ip-note.chip { display: inline-block; }

@@ -493,32 +493,398 @@ def send_reboot(ip: str, token: str) -> bool:
 
 
 # ════════════════════════════ 等待回线 ════════════════════════════
-def wait_down(ips: list[str], timeout: float = 90, poll: float = 3) -> set[str]:
-    """等待节点停止响应（确认指令真的生效了）。返回已观察到下线的 IP 集合。"""
-    start, down, pending = time.time(), set(), list(ips)
-    while pending and time.time() - start < timeout:
-        for ip in list(pending):
-            if probe(ip) is None:
-                down.add(ip)
-                pending.remove(ip)
-                log.info("  ↓ %s 已离线（%.0fs）", ip, time.time() - start)
-        if pending:
-            time.sleep(poll)
-    return down
+# ═════════════════════════ 设备身份（MAC） ═════════════════════════
+#
+# 为什么不用 IP 当身份：
+#   重启后 DHCP 会重新分配地址，实测 AX6S .116→.117、BE3600 .141→.142。
+#   只要判定依据是「某个 IP 有没有响应」，就必然出错：
+#     · 假阳性：IP 被别的设备抢走，探测成功但根本不是原来那台
+#     · 假阴性：设备换了 IP，原 IP 永远不响应，被误判为失败
+#   所以一切以 MAC 为准，IP 只是「当前在哪」的缓存。
+
+ARP_FILE = "/proc/net/arp"
 
 
-def wait_up(ips: list[str], timeout: float, poll: float = 10) -> tuple[dict[str, float], set[str]]:
-    """等待节点重新响应。返回 ({ip: 耗时秒}, 超时未回线的集合)。"""
-    start, up, pending = time.time(), {}, set(ips)
-    while pending and time.time() - start < timeout:
-        for ip in list(pending):
-            if probe(ip) is not None:
-                up[ip] = round(time.time() - start, 1)
-                pending.discard(ip)
-                log.info("  ↑ %s 已回线（%.0fs）", ip, up[ip])
-        if pending:
+def normalize_mac(mac: str | None) -> str:
+    """把 MAC 统一成 AA:BB:CC:DD:EE:FF 大写形式；无效返回空串。"""
+    raw = re.sub(r"[^0-9A-Fa-f]", "", mac or "").upper()
+    return ":".join(raw[i:i + 2] for i in range(0, 12, 2)) if len(raw) == 12 else ""
+
+
+def arp_table() -> dict[str, str]:
+    """
+    读本机 ARP 表，返回 {ip: mac}。
+
+    优先 /proc/net/arp（任何 Linux 都有，容器里不用装 iproute2）；
+    只保留 flags 含 0x2（已完成解析）且 MAC 非全零的条目 ——
+    没解析成功的条目 MAC 是 00:00:00:00:00:00，拿它当身份会全错。
+    """
+    table: dict[str, str] = {}
+    try:
+        with open(ARP_FILE, encoding="utf-8") as f:
+            for line in f.readlines()[1:]:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                ip, flags, hw = parts[0], parts[2], parts[3]
+                mac = normalize_mac(hw)
+                if not mac:
+                    continue
+                try:
+                    if not (int(flags, 16) & 0x2):
+                        continue
+                except ValueError:
+                    continue
+                table[ip] = mac
+    except OSError:
+        pass
+
+    if not table:                      # 兜底：非 Linux 或有 ip 命令时
+        try:
+            out = subprocess.run(["ip", "neigh"], capture_output=True, text=True, timeout=5).stdout
+            for line in out.splitlines():
+                parts = line.split()
+                if "lladdr" in parts:
+                    mac = normalize_mac(parts[parts.index("lladdr") + 1])
+                    if mac:
+                        table[parts[0]] = mac
+        except (subprocess.SubprocessError, FileNotFoundError, ValueError, IndexError):
+            pass
+    return table
+
+
+def identify(ip: str, expected_mac: str | None = None) -> dict | None:
+    """
+    确认某个 IP 上到底是哪台设备。
+
+    expected_mac 不为空时会做身份校验：ARP 里的 MAC 对不上就认为「这个 IP 上
+    不是我们要找的那台」（多半是 DHCP 把它分给了别的设备），返回 None。
+    这正是旧版 probe() 缺的一环 —— 旧版只看「有没有 HTTP 响应」，谁占了这个
+    IP 都算数，于是会出现假阳性。
+    """
+    info = probe(ip)
+    if info is None:
+        return None
+    mac = arp_table().get(ip, "")
+    want = normalize_mac(expected_mac)
+    if want and mac and mac != want:
+        log.debug("  %s 上的设备是 %s，不是期望的 %s", ip, mac, want)
+        return None
+    model = fetch_model(ip)
+    return {
+        "ip": ip,
+        "mac": mac,
+        "name": model.get("displayName") or model.get("model") or "?",
+        "model": model.get("model") or "",
+        "hardware": model.get("hardware") or "",
+        "firmware": model.get("romversion") or "",
+    }
+
+
+def scan_routers(subnet: str | None = None, workers: int = 96, timeout: float = 1.2) -> dict[str, dict]:
+    """
+    扫描网段，返回 {MAC: {ip, name, hardware, firmware}}。
+
+    用于「设备换了 IP，按 MAC 把它找回来」。探测本身会产生流量、填充 ARP 表，
+    所以扫完直接读 ARP 就能把 IP 和 MAC 对上。
+    """
+    import ipaddress
+    from concurrent.futures import ThreadPoolExecutor
+
+    net_str = subnet or guess_subnet()
+    try:
+        net = ipaddress.ip_network(net_str, strict=False)
+    except ValueError:
+        return {}
+    if net.num_addresses > 2048:
+        return {}
+    me = local_ip()
+    hosts = [str(h) for h in net.hosts() if str(h) != me]
+
+    def one(ip: str) -> dict | None:
+        try:
+            rsp = requests.get(f"http://{ip}/cgi-bin/luci/api/xqsystem/init_info",
+                               timeout=(timeout, timeout * 2))
+            data = rsp.json()
+        except (requests.RequestException, ValueError):
+            return None
+        if not isinstance(data, dict) or not data.get("model"):
+            return None
+        return {"ip": ip,
+                "name": data.get("displayName") or data.get("model"),
+                "hardware": data.get("hardware") or "",
+                "firmware": data.get("romversion") or ""}
+
+    hits: list[dict] = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for item in pool.map(one, hosts):
+            if item:
+                hits.append(item)
+
+    table = arp_table()
+    result: dict[str, dict] = {}
+    for item in hits:
+        mac = table.get(item["ip"])
+        if not mac:                     # 极少见：扫到了但 ARP 还没填上，补一次
+            probe(item["ip"])
+            mac = arp_table().get(item["ip"])
+        if mac:
+            result[mac] = item
+    return result
+
+
+def adopt_by_hardware(node: dict, claimed: set[str], scanned: dict[str, dict]) -> dict | None:
+    """
+    配置里没有 MAC、设备又不在原 IP 时，按**硬件型号**把它认领回来。
+
+    匹配依据是 scanned 里的 hardware（如 RB03 / RN01 / RD08），并且该设备
+    还没有被别的配置节点占用。只有唯一匹配时才认领 —— 宁可不认，也不要认错。
+    """
+    want = (node.get("hardware") or "").upper()
+    if not want:
+        return None
+    cands = [info for mac, info in scanned.items()
+             if mac not in claimed and (info.get("hardware") or "").upper() == want]
+    if len(cands) != 1:
+        return None
+    info = cands[0]
+    return {**info, "mac": next(m for m, i in scanned.items() if i is info)}
+
+
+def adopt_by_name_hint(node: dict, claimed: set[str], scanned: dict[str, dict]) -> dict | None:
+    """
+    最后一层兜底：按**名称里的型号线索**认领。
+
+    场景：配置里既没 MAC 也没型号，设备又换了 IP —— 这是全新的配置第一次遇到漂移。
+    从节点名里抽 >=3 位的字母数字词（例如「AX6S」→ AX6S），
+    去匹配扫描到的设备名/硬件代号。只有唯一匹配时才认领，宁可认不出也不认错。
+    """
+    raw = {t.upper() for t in re.findall(r"[A-Za-z]{2,}[0-9]*[A-Za-z0-9]*", str(node.get("name") or ""))
+           if len(t) >= 3 and not t.isdigit()}
+    # 优先只用品类词（含数字的型号代号，如 BE3600 / RN01），
+    # 否则 "Pro"、"Max" 这种通用词会同时命中一堆设备，永远无法唯一匹配
+    tokens = {t for t in raw if any(c.isdigit() for c in t)} or raw
+    if not tokens:
+        return None
+    cands: list[tuple[str, dict]] = []
+    for mac, info in scanned.items():
+        if mac in claimed:
+            continue
+        hay = f"{info.get('name','')} {info.get('hardware','')}".upper()
+        if any(tok in hay for tok in tokens):
+            cands.append((mac, info))
+    if len(cands) != 1:
+        return None
+    mac, info = cands[0]
+    return {**info, "mac": mac}
+
+
+def locate(mac: str, hint_ip: str | None = None, subnet: str | None = None) -> str | None:
+    """
+    按 MAC 找设备当前 IP：先试上次已知的 IP（便宜），不行再扫全网段。
+    找不到返回 None。
+    """
+    want = normalize_mac(mac)
+    if not want:
+        return None
+    if hint_ip and identify(hint_ip, want) is not None:
+        return hint_ip
+    return scan_routers(subnet).get(want, {}).get("ip")
+
+
+def gateway_ip_map(gateway_ip: str, password: str) -> dict[str, str] | None:
+    """
+    登录网关读 device_list，返回 {MAC: 当前 IP}（只含 AP/mesh 节点）。
+
+    比扫描网段便宜得多（1 次登录 + 1 次请求），面板刷新状态时优先用它，
+    这样设备换了 IP 也能立刻显示正确状态。
+    """
+    token = login(gateway_ip, password)
+    if not token:
+        return None
+    try:
+        entries = requests.get(
+            f"http://{gateway_ip}/cgi-bin/luci/;stok={token}/api/xqsystem/device_list",
+            timeout=HTTP_TIMEOUT).json().get("list") or []
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    mapping: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("isap"):
+            continue
+        ip = entry.get("ip")
+        mac = normalize_mac(entry.get("mac"))
+        if ip and mac:
+            mapping[mac] = ip
+    return mapping
+
+
+# ═══════════════════════ 掉线 / 回线判定 ═══════════════════════
+def wait_down(devices: list[dict], timeout: float = 120, poll: float = 5,
+              confirm: int = 2) -> tuple[set[str], dict[str, float]]:
+    """
+    确认设备真的下线了。
+
+    判据：**该 MAC 不再在原 IP 上应答**，且连续 confirm 次都如此。
+    为什么要连续确认：路由器收到 reboot 后还会应答一小会儿，单次探测容易
+    把「正在关机」当成「还在跑」。
+
+    返回 (已确认下线的 MAC 集合, {mac: 耗时秒})。
+    """
+    start = time.time()
+    streak: dict[str, int] = {d["mac"]: 0 for d in devices}
+    down: set[str] = set()
+    elapsed: dict[str, float] = {}
+
+    while len(down) < len(devices) and time.time() - start < timeout:
+        for dev in devices:
+            mac = dev["mac"]
+            if mac in down:
+                continue
+            if identify(dev["ip"], mac) is None:
+                streak[mac] += 1
+                if streak[mac] >= max(1, confirm):
+                    down.add(mac)
+                    elapsed[mac] = round(time.time() - start, 1)
+                    log.info("  ↓ %s %s 已离线（%.0fs）",
+                             dev.get("name") or "", dev["ip"], elapsed[mac])
+            else:
+                streak[mac] = 0
+        if len(down) < len(devices):
             time.sleep(poll)
-    return up, pending
+    return down, elapsed
+
+
+def wait_up(devices: list[dict], timeout: float = 600, poll: float = 10,
+            confirm: int = 2, subnet: str | None = None) -> tuple[dict[str, dict], set[str]]:
+    """
+    等待设备回线，**按 MAC 找，不认死 IP**。
+
+    判据：能按 MAC 找到它，并且连续 confirm 次都找得到、IP 不再变化。
+    为什么要连续确认：路由器刚启动时可能已经能应答 HTTP，但 Wi-Fi / mesh
+    链路还没起来，单次成功会把「半启动」误判成「已恢复」。
+
+    返回 ({mac: {ip, elapsed, moved_from}}, 超时仍未找到的 MAC 集合)。
+    """
+    start = time.time()
+    streak: dict[str, int] = {d["mac"]: 0 for d in devices}
+    last_ip: dict[str, str | None] = {d["mac"]: d.get("ip") for d in devices}
+    # 记住重启前的原始 IP：判定「是否换了 IP」要和它比，
+    # 不能和上一轮探测结果比 —— 否则第二轮时 last_ip 已经更新，变化信息就丢了
+    origin_ip: dict[str, str | None] = {d["mac"]: d.get("ip") for d in devices}
+    done: dict[str, dict] = {}
+    by_mac = {d["mac"]: d for d in devices}
+
+    while len(done) < len(devices) and time.time() - start < timeout:
+        pending = [d for d in devices if d["mac"] not in done]
+        hits: dict[str, str] = {}
+
+        # 第一步：先试各自上次的 IP，便宜（一次 HTTP）
+        need_scan = []
+        for dev in pending:
+            hint = last_ip.get(dev["mac"])
+            if hint and identify(hint, dev["mac"]) is not None:
+                hits[dev["mac"]] = hint
+            else:
+                need_scan.append(dev)
+
+        # 第二步：剩下的扫一次网段统一找（一次扫描服务所有待定设备）
+        if need_scan:
+            scanned = scan_routers(subnet)
+            for mac, item in scanned.items():
+                if mac in by_mac and mac not in done:
+                    hits[mac] = item["ip"]
+
+        for mac, ip in hits.items():
+            before = origin_ip.get(mac)
+            moved_from = before if before and before != ip else None
+            if moved_from and last_ip.get(mac) != ip:
+                log.info("  ↪ %s IP 变了：%s → %s", by_mac[mac].get("name") or "", before, ip)
+            last_ip[mac] = ip
+            streak[mac] += 1
+            if streak[mac] >= max(1, confirm):
+                done[mac] = {
+                    "ip": ip,
+                    "elapsed": round(time.time() - start, 1),
+                    "moved_from": moved_from,
+                }
+                log.info("  ↑ %s %s 已回线（%.0fs）",
+                         by_mac[mac].get("name") or "", ip, done[mac]["elapsed"])
+                last_ip[mac] = ip
+        for mac in list(streak):
+            if mac not in done and mac not in hits:
+                streak[mac] = 0
+
+        if len(done) < len(devices):
+            time.sleep(poll)
+
+    missing = {d["mac"] for d in devices if d["mac"] not in done}
+    return done, missing
+
+
+def verify_all(devices: list[dict], grace: float = 180, poll: float = 15,
+               subnet: str | None = None) -> tuple[dict[str, str], set[str]]:
+    """
+    终检：在宽限期内反复确认所有设备都在线。
+
+    旧版的做法是「网关一回来立刻做一次终检」，结果把还在启动的子节点判成失败
+    （实测 .152 就是这样被误报的）。这里给一段宽限期，只有持续找不到才算真失败。
+    """
+    start = time.time()
+    found: dict[str, str] = {}
+    missing: set[str] = set()
+    last_ip = {d["mac"]: d.get("ip") for d in devices}
+
+    while True:
+        for dev in devices:
+            mac = dev["mac"]
+            hint = last_ip.get(mac)
+            if hint and identify(hint, mac) is not None:
+                found[mac] = hint
+            else:
+                ip = locate(mac, hint, subnet)
+                if ip:
+                    found[mac] = ip
+                    last_ip[mac] = ip
+                elif mac in found:
+                    found.pop(mac, None)
+        missing = {d["mac"] for d in devices if d["mac"] not in found}
+        if not missing or time.time() - start >= grace:
+            break
+        log.info("  终检：还有 %d 台未确认，%.0fs 后再查（剩余宽限 %.0fs）",
+                 len(missing), poll, grace - (time.time() - start))
+        time.sleep(poll)
+    return found, missing
+
+
+def sync_node_ips(cfg: dict, mac2ip: dict[str, str], path=None) -> list[tuple[str, str, str]]:
+    """
+    把设备的新 IP 写回配置（含首次补齐 MAC 字段）。
+
+    IP 漂移之后如果不回写，下一次运行就会用过期 IP 去连、面板也会一直显示离线。
+    返回 [(name, 旧IP, 新IP)] 变更列表。
+    """
+    changes: list[tuple[str, str, str]] = []
+    dirty = False
+    for node in cfg.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        mac = normalize_mac(node.get("mac"))
+        if not mac:
+            continue
+        new_ip = mac2ip.get(mac)
+        if not new_ip:
+            continue
+        old_ip = node.get("ip")
+        if new_ip != old_ip:
+            node["ip"] = new_ip
+            changes.append((node.get("name") or new_ip, old_ip or "-", new_ip))
+            dirty = True
+    if dirty:
+        save_config(cfg, path)
+        for name, old, new in changes:
+            log.info("  ↻ 配置已更新：%s %s → %s", name, old, new)
+    return changes
 
 
 # ══════════════════════════ 网段发现 ══════════════════════════
@@ -805,27 +1171,140 @@ def cmd_discover(cfg: dict, subnet: str | None = None) -> int:
 
 
 # ══════════════════════════════ 命令 ══════════════════════════════
+def resolve_nodes(nodes: list[dict], subnet: str | None = None,
+                  verbose: bool = True) -> tuple[list[dict], list[str], list[tuple[str, str, str]], bool]:
+    """
+    把配置里的节点解析成「当前 IP + MAC」。两轮，避免互相干扰：
+
+      第一轮：按配置里的 IP 逐个确认（顺带补齐 MAC / 型号）
+      第二轮：对没连上的，扫一次网段，再按 MAC → 型号 → 名称线索依次认领
+
+    为什么必须两轮：认领时要把「已经被别人占用的设备」排除掉，
+    而第一轮还没跑完时，有些设备尚未登记，会导致歧义（例如 "Pro" 同时
+    命中网关和 BE3600 Pro）。
+
+    返回 (baseline, 失败描述列表, IP 变化列表, 是否需要写回配置)
+    """
+    claimed: set[str] = set()
+    resolved: dict[int, dict] = {}
+    failures: list[str] = []
+    changes: list[tuple[str, str, str]] = []
+    need_save = False
+
+    def note_mac(node: dict, info: dict) -> None:
+        nonlocal need_save
+        mac = info.get("mac") or ""
+        if mac and normalize_mac(node.get("mac")) != mac:
+            node["mac"] = mac
+            need_save = True
+        if info.get("hardware") and node.get("hardware") != info["hardware"]:
+            node["hardware"] = info["hardware"]
+            need_save = True
+
+    # ── 第一轮：按配置 IP 确认 ──
+    for idx, node in enumerate(nodes):
+        want = normalize_mac(node.get("mac"))
+        info = identify(node["ip"], want or None)
+        if info:
+            note_mac(node, info)
+            if info.get("mac"):
+                claimed.add(info["mac"])
+            resolved[idx] = info
+
+    # ── 第二轮：对未解析的，扫网段后认领 ──
+    pending = [i for i in range(len(nodes)) if i not in resolved]
+    if pending:
+        if verbose:
+            log.info("  扫描网段，尝试找回 %d 台未响应的设备…", len(pending))
+        scanned = scan_routers(subnet)
+        for idx in pending:
+            node = nodes[idx]
+            want = normalize_mac(node.get("mac"))
+            new_ip = None
+            hit = None
+
+            if want:                                    # ① 按 MAC 找
+                found = scanned.get(want, {}).get("ip") or locate(want, None, subnet)
+                if found:
+                    hit = identify(found, want)
+            if hit is None:                             # ② 按型号 / 名称线索认领
+                adopted = adopt_by_hardware(node, claimed, scanned) or \
+                          adopt_by_name_hint(node, claimed, scanned)
+                if adopted:
+                    hit = identify(adopted["ip"], adopted["mac"])
+            if hit is None:
+                failures.append(f"{node.get('name') or node['ip']} 找不到（配置 {node['ip']}）")
+                continue
+
+            new_ip = hit["ip"]
+            if new_ip != node["ip"]:
+                if verbose:
+                    log.warning("  ↪ %s 已换 IP：%s → %s", node.get("name") or node["ip"],
+                                node["ip"], new_ip)
+                changes.append((node.get("name") or new_ip, node["ip"], new_ip))
+                node["ip"] = new_ip
+                need_save = True
+            note_mac(node, hit)
+            if hit.get("mac"):
+                claimed.add(hit["mac"])
+            resolved[idx] = hit
+
+    baseline: list[dict] = []
+    for idx, node in enumerate(nodes):
+        info = resolved.get(idx)
+        if not info:
+            continue
+        baseline.append({
+            "mac": info.get("mac") or f"ip:{info['ip']}",
+            "ip": node["ip"],
+            "name": node.get("name") or info.get("name"),
+            "hardware": info.get("hardware") or "",
+            "gateway": bool(node.get("gateway")),
+            "node": node,
+            "info": info,
+        })
+    return baseline, failures, changes, need_save
+
+
 def cmd_probe(cfg: dict) -> int:
+    """
+    只读预检：确认每台设备现在在哪、身份对不对。
+
+    解析顺序：配置里的 IP → 按 MAC 找 → 按型号认领 → 按名称线索认领。
+    顺带把 MAC / 型号写回配置，之后就以 MAC 为准，IP 漂移也不会误判。
+    """
     log.info("═══ 预检（只读，不重启）═══")
-    nodes = cfg.get("nodes") or []
+    nodes = [n for n in (cfg.get("nodes") or []) if isinstance(n, dict) and n.get("ip")]
     if not nodes:
         log.error("配置里没有节点，请先在面板里添加")
         return 2
-    offline = 0
-    for node in nodes:
-        ip = node["ip"]
-        if probe(ip) is None:
-            log.error("  ✗ %-16s 不可达", ip)
-            offline += 1
-            continue
-        info = fetch_model(ip)
+
+    baseline, failures, changes, need_save = resolve_nodes(nodes, cfg.get("subnet") or None)
+    if need_save:
+        save_config(cfg)
+
+    by_ok = {b["ip"] for b in baseline}
+    for b in baseline:
+        ip = b["ip"]
         params = fetch_login_params(ip)
-        algo = "?" if not params else ("SHA256" if params[1] == 1 else "SHA1")
-        log.info("  ✓ %-16s %-26s ROM %-8s 登录 %s",
-                 ip, info.get("displayName") or info.get("model") or "?",
-                 info.get("romversion") or "?", algo)
-    log.info("预检结束：%d/%d 在线", len(nodes) - offline, len(nodes))
-    return 0 if offline == 0 else 1
+        algo = "-" if not params else ("SHA256" if params[1] == 1 else "SHA1")
+        log.info("  ✓ %-16s %-24s ROM %-8s 登录 %-7s MAC %s",
+                 ip, b["info"].get("name") or "?",
+                 b["info"].get("firmware") or "?", algo, b["mac"])
+    for node in nodes:
+        if node["ip"] not in by_ok:
+            log.error("  ✗ %-16s %s 找不到", node["ip"], node.get("name") or "")
+
+    if changes:
+        log.info("")
+        for name, old, new in changes:
+            log.info("  ↪ %s：%s → %s（配置已更新）", name, old, new)
+    if need_save and not changes:
+        log.info("  配置已更新（补齐 MAC / 型号）")
+
+    log.info("预检结束：%d/%d 在线%s", len(baseline), len(nodes),
+             f"，{len(changes)} 台 IP 已变化并已修正" if changes else "")
+    return 0 if not failures else 1
 
 
 def cmd_dry_run(cfg: dict) -> int:
@@ -846,103 +1325,187 @@ def cmd_dry_run(cfg: dict) -> int:
 
 
 def cmd_reboot(cfg: dict, only: list[str] | None = None) -> int:
-    nodes = cfg.get("nodes") or []
+    """
+    全屋重启。整个流程以 **MAC 为设备身份**，IP 只作为「上次在哪」的提示。
+
+    步骤：
+      1. 建立身份基线：逐台确认 MAC（首次运行会把 MAC 写进配置）
+      2. 按阶段重启（先子节点，后网关），每台发送前按 MAC 重新定位当前 IP
+      3. 掉线判定：该 MAC 不再在原 IP 应答，连续 2 次确认
+      4. 回线判定：按 MAC 在任意 IP 上找到它，连续 2 次、IP 稳定才算恢复
+      5. 终检：宽限期内反复确认，避免把「还在启动」误判成「失败」
+      6. IP 变化回写配置，并写进通知
+    """
+    nodes = [n for n in (cfg.get("nodes") or []) if isinstance(n, dict) and n.get("ip")]
+    if not nodes:
+        log.error("配置里没有有效节点")
+        return 2
+
     if only is not None:
         # 必须是精确的 IP 列表：传字符串会让 `ip in only` 退化成子串匹配
-        # （"192.168.1.15" in "192.168.1.152" 竟然为 True，会多重启一台）
         if isinstance(only, str):
             only = [only]
         wanted = {str(x).strip() for x in only if str(x).strip()}
         if not wanted:
             log.error("--only 后面必须跟至少一个 IP")
             return 2
-        nodes = [n for n in nodes if n.get("ip") in wanted]
+        # 支持用「配置里的 IP」或「设备当前的 IP」指定；解析不到的当前 IP 再按 MAC 兜底
+        matched = [n for n in nodes if n.get("ip") in wanted]
+        if not matched:
+            for ip in wanted:
+                hit = identify(ip)          # 这个 IP 上是什么设备
+                if hit and hit.get("mac"):
+                    matched += [n for n in nodes
+                                if normalize_mac(n.get("mac")) == hit["mac"] and n not in matched]
+        nodes = matched
         if not nodes:
-            log.error("--only 指定的 IP 不在配置里：%s", ", ".join(sorted(wanted)))
+            log.error("--only 指定的 IP 无法对应到任何配置里的设备：%s", ", ".join(sorted(wanted)))
             return 2
-    if not nodes:
-        log.error("配置里没有节点")
-        return 2
 
     password = read_password(cfg)
     if not password:
         return 2
 
-    children = [n for n in nodes if not n.get("gateway")]
-    gateways = [n for n in nodes if n.get("gateway")]
     timing = cfg.get("timing") or {}
     interval = float(timing.get("reboot_interval", 2))
-    down_timeout = float(timing.get("down_timeout", 90))
+    down_timeout = float(timing.get("down_timeout", 120))
     recover_timeout = float(timing.get("recover_timeout", 600))
     poll = float(timing.get("recover_poll", 10))
+    confirm = int(timing.get("verify_confirm", 2))
+    grace = float(timing.get("final_grace", 180))
+    subnet = cfg.get("subnet") or None
 
     report: list[str] = []
     failures: list[str] = []
+    ip_changes: list[tuple[str, str, str]] = []
 
-    def run_stage(stage_nodes: list[dict], label: str) -> None:
-        if not stage_nodes:
+    # ── 1. 建立身份基线（复用两轮解析，IP 漂移会被自动纠正）──
+    log.info("═══ 建立设备身份基线（以 MAC 为准）═══")
+    baseline, unresolved, resolved_changes, need_save = resolve_nodes(nodes, subnet)
+    for node in nodes:
+        if node["ip"] not in {b["ip"] for b in baseline}:
+            name = node.get("name") or node["ip"]
+            log.error("  ✗ %s 找不到设备", name)
+            failures.append(f"{name} 基线阶段离线")
+            report.append(f"{name}：基线阶段离线，跳过")
+    for name, old, new in resolved_changes:
+        log.info("  ↪ %s：%s → %s", name, old, new)
+        ip_changes.append((name, old, new))
+    for b in baseline:
+        log.info("  ✓ %-16s MAC %-20s %s", b["ip"], b["mac"], b["name"])
+    if need_save:
+        save_config(cfg)
+        log.info("  已把 MAC / 型号写入配置（之后 IP 变化不影响判定）")
+
+    if not baseline:
+        log.error("没有可操作的设备，终止")
+        return 2
+
+    def run_stage(stage: list[dict], label: str) -> None:
+        if not stage:
             return
-        log.info("─── %s：%d 台 ───", label, len(stage_nodes))
-        fired: list[str] = []
-        for node in stage_nodes:
-            if not isinstance(node, dict) or not node.get("ip"):
-                log.warning("  ! 配置里有无效的节点条目，已跳过：%r", node)
-                failures.append("配置里有无效节点条目")
+        log.info("─── %s：%d 台 ───", label, len(stage))
+        fired: list[dict] = []
+        for dev in stage:
+            # 发送前按 MAC 重新定位（上一阶段可能已经让它的 IP 变了）
+            current = dev["ip"]
+            if dev["mac"].startswith("ip:"):
+                got = identify(current, None)
+            else:
+                found_ip = locate(dev["mac"], current, subnet)
+                got = identify(found_ip, dev["mac"]) if found_ip else None
+            if got is None:
+                log.warning("  ! %s 找不到，跳过", dev["name"])
+                report.append(f"{dev['name']}：重启前已失联")
+                failures.append(f"{dev['name']} 重启前失联")
                 continue
-            ip, name = node["ip"], node.get("name") or node["ip"]
-            if probe(ip) is None:
-                log.warning("  ! %s 预检离线，跳过", ip)
-                report.append(f"{name}：预检离线，未重启")
-                failures.append(f"{ip} 预检离线")
+            if got["ip"] != current:
+                log.info("  ↪ %s IP 变化：%s → %s", dev["name"], current, got["ip"])
+                dev["ip"] = got["ip"]
+                ip_changes.append((dev["name"], current, got["ip"]))
+                dev["node"]["ip"] = got["ip"]
+                save_config(cfg)
+
+            token = login(got["ip"], password)
+            if not token or not send_reboot(got["ip"], token):
+                failures.append(f"{dev['name']} 重启指令失败")
+                report.append(f"{dev['name']}：重启指令失败")
                 continue
-            token = login(ip, password)
-            if not token or not send_reboot(ip, token):
-                failures.append(f"{ip} 重启指令失败")
-                report.append(f"{name}：重启指令失败")
-                continue
-            fired.append(ip)
+            fired.append(dev)
             time.sleep(interval)
 
         if not fired:
             return
-        down = wait_down(fired, timeout=down_timeout)
-        for ip in (ip for ip in fired if ip not in down):
-            log.warning("  ! %s 未观察到下线（指令可能未生效）", ip)
-            failures.append(f"{ip} 未观察到下线")
 
-        up, _timed_out = wait_up(fired, timeout=recover_timeout, poll=poll)
-        for node in stage_nodes:
-            ip = node["ip"]
-            if ip not in fired:
+        # 掉线确认
+        down, _ = wait_down(fired, timeout=down_timeout, poll=5, confirm=confirm)
+        for dev in fired:
+            if dev["mac"] in down:
                 continue
-            name = node.get("name") or ip
-            if ip in up:
-                report.append(f"{name}：{up[ip]:.0f}s 回线")
+            if dev["mac"].startswith("ip:"):
+                # 没有 MAC 的设备退化成 IP 判断
+                if probe(dev["ip"]) is None:
+                    continue
+            log.warning("  ! %s 未观察到下线（指令可能未生效）", dev["name"])
+            failures.append(f"{dev['name']} 未观察到下线")
+
+        # 回线确认（按 MAC 找）
+        up, missing = wait_up(fired, timeout=recover_timeout, poll=poll,
+                              confirm=confirm, subnet=subnet)
+        for dev in fired:
+            mac = dev["mac"]
+            if mac in up:
+                info = up[mac]
+                moved = info.get("moved_from")
+                suffix = f"（IP 变为 {info['ip']}）" if moved else ""
+                report.append(f"{dev['name']}：{info['elapsed']:.0f}s 回线{suffix}")
+                if moved:
+                    ip_changes.append((dev["name"], moved, info["ip"]))
+                    dev["node"]["ip"] = info["ip"]
+                dev["ip"] = info["ip"]
             else:
-                report.append(f"{name}：⚠ {recover_timeout:.0f}s 内未回线")
-                failures.append(f"{ip} 未回线")
+                report.append(f"{dev['name']}：⚠ {recover_timeout:.0f}s 内未回线")
+                failures.append(f"{dev['name']} 未回线")
 
-    log.info("═══ 开始重启（%d 台）═══", len(nodes))
-    run_stage(children, "第一阶段：子节点")
-    # 子节点都回来了再动主路由，否则网关一断就分不清谁没回来
-    if gateways:
+    log.info("═══ 开始重启（%d 台）═══", len(baseline))
+    run_stage([b for b in baseline if not b["gateway"]], "第一阶段：子节点")
+    gw = [b for b in baseline if b["gateway"]]
+    if gw:
         time.sleep(5)
-        run_stage(gateways, "第二阶段：主路由（网关）")
+        run_stage(gw, "第二阶段：主路由（网关）")
 
-    log.info("═══ 终检 ═══")
-    final_offline = [n["ip"] for n in nodes if probe(n["ip"]) is None]
-    if final_offline:
-        log.error("终检未在线：%s", ", ".join(final_offline))
-        failures.extend(f"{ip} 终检未在线" for ip in final_offline)
+    # ── 终检（宽限期）──
+    log.info("═══ 终检（宽限 %.0fs，按 MAC 确认）═══", grace)
+    final, missing = verify_all(baseline, grace=grace, poll=15, subnet=subnet)
+    if missing:
+        names = [b["name"] for b in baseline if b["mac"] in missing]
+        log.error("终检仍未确认在线：%s", "、".join(names))
+        failures.extend(f"{n} 终检未在线" for n in names)
     else:
-        log.info("终检通过：全部 %d 台在线", len(nodes))
+        log.info("终检通过：全部 %d 台在线", len(baseline))
+        for b in baseline:
+            new_ip = final.get(b["mac"])
+            if new_ip and new_ip != b["node"].get("ip"):
+                b["node"]["ip"] = new_ip
+
+    # ── IP 变化回写配置 ──
+    if cfg.get("auto_update_ips", True):
+        auto_changes = sync_node_ips(cfg, {b["mac"]: final.get(b["mac"], b["ip"]) for b in baseline})
+        for name, old, new in auto_changes:
+            if (name, old, new) not in ip_changes:
+                ip_changes.append((name, old, new))
+    else:
+        save_config(cfg)
 
     success = not failures
     title = "✅ 小米 Mesh 定时重启完成" if success else "⚠️ 小米 Mesh 定时重启有异常"
     lines = [f"{time.strftime('%Y-%m-%d %H:%M')} 全屋路由重启结果", ""]
     lines += report
+    if ip_changes:
+        uniq = list(dict.fromkeys(ip_changes))
+        lines += ["", "IP 已变化（DHCP 重新分配，配置已自动更新）："]
+        lines += [f"· {name}：{old} → {new}" for name, old, new in uniq]
     if failures:
-        # 同一条失败可能被多个阶段记录，去重后再展示
         lines += ["", "需要关注："] + [f"· {f}" for f in dict.fromkeys(failures)]
     content = "\n".join(lines)
 

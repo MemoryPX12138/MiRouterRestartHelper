@@ -393,19 +393,40 @@ class App:
                 return {**self._status_cache[1], "busy": self.busy}
 
         cfg = core.load_config(self.config_file)
-        nodes = cfg.get("nodes") or []
+        nodes = [n for n in (cfg.get("nodes") or []) if isinstance(n, dict)]
+
+        # 关键：设备重启后会被 DHCP 换 IP。如果只按配置里的旧 IP 判断，
+        # 就会出现「设备明明在线、面板显示离线」。
+        # 这里先用网关的 device_list 拿一份 MAC → 当前 IP 的权威映射（一次登录即可），
+        # 比逐个扫网段便宜得多；拿不到再退回按配置 IP 判断。
+        live_ip: dict[str, str] = {}
+        password = core.read_password(cfg)
+        gateway_ip = next((n.get("ip") for n in nodes if n.get("gateway")), None) or core.default_gateway()
+        if password and gateway_ip:
+            try:
+                mapping = core.gateway_ip_map(gateway_ip, password)
+                if mapping:
+                    live_ip = mapping
+            except Exception as exc:  # noqa: BLE001
+                log.debug("读 mesh 地址映射失败，退回按配置 IP 判断：%s", exc)
 
         def one(node: dict) -> dict:
-            ip = node.get("ip", "")
-            if core.probe(ip) is None:
-                return {**node, "online": False}
-            model = core.fetch_model(ip)
+            mac = core.normalize_mac(node.get("mac"))
+            ip = live_ip.get(mac) or node.get("ip", "")
+            info = core.identify(ip, mac or None)
+            if info is None:
+                return {**node, "online": False, "current_ip": ip,
+                        "ip_moved": bool(live_ip.get(mac) and live_ip.get(mac) != node.get("ip"))}
             params = core.fetch_login_params(ip)
             return {
                 **node,
                 "online": True,
-                "model": model.get("displayName") or model.get("model") or "?",
-                "firmware": model.get("romversion") or "?",
+                "ip": node.get("ip"),          # 配置里的 IP（可能过期）
+                "current_ip": info["ip"],      # 实际所在 IP
+                "ip_moved": info["ip"] != node.get("ip"),
+                "mac": info.get("mac") or node.get("mac"),
+                "model": info.get("name") or "?",
+                "firmware": info.get("firmware") or "?",
                 "algorithm": "?" if not params else ("SHA256" if params[1] == 1 else "SHA1"),
             }
 
@@ -416,6 +437,7 @@ class App:
             "nodes": items,
             "online": sum(1 for i in items if i.get("online")),
             "total": len(items),
+            "ip_moved_count": sum(1 for i in items if i.get("ip_moved")),
             "schedule": cfg.get("schedule"),
             "router_password_set": self.public_config()["router_password_set"],
             "busy": self.busy,

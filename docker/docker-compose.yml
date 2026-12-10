@@ -42,6 +42,10 @@ services:
       # 可变状态
       - ../logs:/app/logs
       - ../data:/app/data
+      # 飞牛系统通知的本地 socket。不挂载的话容器里发不出通知
+      # （06:00 那次就是因为这个失败：找不到 /run/trim_srv.socket）。
+      # 非飞牛系统没有这个文件，删掉下面这行即可（或用 notify.driver: webhook）。
+      - /run/trim_srv.socket:/run/trim_srv.socket
 
     # 容器里没有 systemd，定时靠 panel.py --schedule（见 Dockerfile CMD）。
     # 想改回用宿主 systemd 定时器：去掉 CMD 里的 --schedule，
